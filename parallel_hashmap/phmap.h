@@ -2578,8 +2578,8 @@ class parallel_hash_set
         KeyArg<IsTransparent<Eq>::value && IsTransparent<Hash>::value>;
 
     static_assert(N <= 12, "N = 12 means 4096 hash tables!");
-    constexpr static size_t num_tables = 1 << N;
-    constexpr static size_t mask = num_tables - 1;
+    static size_t num_tables; // 动态子表数量，初始为 1 << N
+    static size_t mask;       // 动态掩码，初始为 num_tables - 1
 
 public:
     using EmbeddedSet     = RefSet<Policy, Hash, Eq, Alloc>;
@@ -2803,30 +2803,30 @@ public:
     parallel_hash_set() noexcept(
         std::is_nothrow_default_constructible<hasher>::value&&
         std::is_nothrow_default_constructible<key_equal>::value&&
-        std::is_nothrow_default_constructible<allocator_type>::value) {}
+        std::is_nothrow_default_constructible<allocator_type>::value) {
+        // 初始化静态成员变量
+        if (num_tables == 0) {
+            num_tables = 1 << N;
+            mask = num_tables - 1;
+        }
+        // 初始化子表数组
+        typename Inner::Params p = {0, hash_ref(), eq_ref(), alloc_ref()};
+        sets_.assign(num_tables, p);
+    }
 
-#if  (__cplusplus >= 201703L || _MSVC_LANG >= 201402) && (defined(_MSC_VER) || defined(__clang__) || (defined(__GNUC__) && __GNUC__ > 6))
-    explicit parallel_hash_set(size_t bucket_cnt, 
-                               const hasher& hash_param    = hasher(),
-                               const key_equal& eq         = key_equal(),
-                               const allocator_type& alloc = allocator_type()) :
-        parallel_hash_set(typename Inner::Params{bucket_cnt, hash_param, eq, alloc}, 
-                          phmap::make_index_sequence<num_tables>{})
-    {}
-
-    template <std::size_t... i>
-    parallel_hash_set(typename Inner::Params const &p,
-                      phmap::index_sequence<i...>) : sets_{((void)i, p)...}
-    {}
-#else
     explicit parallel_hash_set(size_t bucket_cnt, 
                                const hasher& hash_param    = hasher(),
                                const key_equal& eq         = key_equal(),
                                const allocator_type& alloc = allocator_type()) {
-        for (auto& inner : sets_)
-            inner.set_ = EmbeddedSet(bucket_cnt / N, hash_param, eq, alloc);
+        // 初始化静态成员变量
+        if (num_tables == 0) {
+            num_tables = 1 << N;
+            mask = num_tables - 1;
+        }
+        // 初始化子表数组
+        typename Inner::Params p = {bucket_cnt / num_tables, hash_param, eq, alloc};
+        sets_.assign(num_tables, p);
     }
-#endif
 
     parallel_hash_set(size_t bucket_cnt, 
                       const hasher& hash_param,
@@ -2939,11 +2939,25 @@ public:
 
     parallel_hash_set(parallel_hash_set&& that, const allocator_type& a)
     {
+        // 初始化静态成员变量
+        if (num_tables == 0) {
+            num_tables = 1 << N;
+            mask = num_tables - 1;
+        }
+        // 初始化子表数组
+        sets_.resize(num_tables);
         for (size_t i=0; i<num_tables; ++i)
             sets_[i].set_ = { std::move(that.sets_[i]).set_, a };
     }
 
     parallel_hash_set& operator=(const parallel_hash_set& that) {
+        if (this == &that) return *this;
+        
+        // 如果子表数量不同，调整本地子表数量
+        if (num_tables != that.num_tables) {
+            resize_tables(that.num_tables);
+        }
+        
         for (size_t i=0; i<num_tables; ++i)
             sets_[i].set_ = that.sets_[i].set_;
         return *this;
@@ -2953,6 +2967,13 @@ public:
         phmap::allocator_traits<allocator_type>::is_always_equal::value &&
         std::is_nothrow_move_assignable<hasher>::value &&
         std::is_nothrow_move_assignable<key_equal>::value) {
+        if (this == &that) return *this;
+        
+        // 如果子表数量不同，调整本地子表数量
+        if (num_tables != that.num_tables) {
+            resize_tables(that.num_tables);
+        }
+        
         for (size_t i=0; i<num_tables; ++i)
             sets_[i].set_ = std::move(that.sets_[i].set_);
         return *this;
@@ -3867,6 +3888,55 @@ protected:
     static size_t subidx(size_t hashval) {
         return ((hashval >> 8) ^ (hashval >> 16) ^ (hashval >> 24)) & mask;
     }
+    
+    // 动态调整子表数量
+    void resize_tables(size_t new_num_tables) {
+        if (new_num_tables == 0 || (new_num_tables & (new_num_tables - 1)) != 0) {
+            throw std::invalid_argument("new_num_tables must be a power of two");
+        }
+        
+        size_t old_num_tables = num_tables;
+        num_tables = new_num_tables;
+        mask = num_tables - 1;
+        
+        // 如果新的子表数量大于旧的，添加新的子表
+        if (num_tables > old_num_tables) {
+            sets_.reserve(num_tables);
+            typename Inner::Params p = {0, hash_ref(), eq_ref(), alloc_ref()};
+            for (size_t i = old_num_tables; i < num_tables; ++i) {
+                sets_.emplace_back(p);
+            }
+        }
+        // 如果新的子表数量小于旧的，需要迁移数据并删除多余的子表
+        else if (num_tables < old_num_tables) {
+            // 这里需要实现数据迁移逻辑，将旧子表中的数据迁移到新子表中
+            // 为了避免大规模数据迁移，我们可以采用逐步迁移的策略
+            // 在此处仅实现基本框架
+            for (size_t i = num_tables; i < old_num_tables; ++i) {
+                Inner& old_inner = sets_[i];
+                UniqueLock old_lock(old_inner);
+                
+                // 遍历旧子表中的所有元素
+                for (auto it = old_inner.set_.begin(); it != old_inner.set_.end(); ++it) {
+                    const auto& key = PolicyTraits::key(&*it);
+                    size_t hashval = this->hash(key);
+                    size_t new_subidx = subidx(hashval);
+                    
+                    // 如果元素应该迁移到不同的子表
+                    if (new_subidx != i) {
+                        Inner& new_inner = sets_[new_subidx];
+                        UniqueLock new_lock(new_inner);
+                        
+                        // 迁移元素
+                        new_inner.set_.insert(*it);
+                    }
+                }
+            }
+            
+            // 删除多余的子表
+            sets_.resize(num_tables);
+        }
+    }
 
     static size_t subcnt() {
         return num_tables;
@@ -3892,7 +3962,7 @@ private:
     }
 
 protected:       // protected in case users want to derive fromm this
-    std::array<Inner, num_tables> sets_;
+    std::vector<Inner> sets_;
 };
 
 // --------------------------------------------------------------------------
@@ -5225,6 +5295,13 @@ namespace phmap {
     std::size_t erase_if(phmap::parallel_node_hash_map<K, V, Hash, Eq, Alloc, N, Mtx_>& c, Pred pred) {
         return phmap::priv::erase_if(c, std::move(pred));
     }
+
+    // 初始化parallel_hash_set的静态成员变量
+template <class K, class Hash, class Eq, class Alloc, size_t N, class Mtx_, class Policy>
+size_t phmap::parallel_hash_set<K, Hash, Eq, Alloc, N, Mtx_, Policy>::num_tables = 0;
+
+template <class K, class Hash, class Eq, class Alloc, size_t N, class Mtx_, class Policy>
+size_t phmap::parallel_hash_set<K, Hash, Eq, Alloc, N, Mtx_, Policy>::mask = 0;
 
 } // phmap
 
