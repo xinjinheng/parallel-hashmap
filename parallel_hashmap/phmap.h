@@ -898,6 +898,10 @@ private:
     static_assert(std::is_lvalue_reference<reference>::value,
                   "Policy::element() must return a reference");
 
+    // 版本号，用于检测子表是否被resize
+    std::atomic<uint64_t> version_;
+
+
     template <typename T>
     struct SameAsElementReference
         : std::is_same<typename std::remove_cv<
@@ -1065,7 +1069,7 @@ public:
     explicit raw_hash_set(size_t bucket_cnt, const hasher& hashfn = hasher(),
                           const key_equal& eq = key_equal(),
                           const allocator_type& alloc = allocator_type())
-        : ctrl_(EmptyGroup<std_alloc_t>()), settings_(0, hashfn, eq, alloc) {
+        : ctrl_(EmptyGroup<std_alloc_t>()), settings_(0, hashfn, eq, alloc), version_(0) {
         if (bucket_cnt) {
             size_t new_capacity = NormalizeCapacity(bucket_cnt);
             reset_growth_left(new_capacity);
@@ -2076,6 +2080,8 @@ private:
             Deallocate<Layout::Alignment()>(&alloc_ref(), old_ctrl,
                                             layout.AllocSize());
         }
+        // 增加版本号，标记子表已被resize
+        version_.fetch_add(1, std::memory_order_relaxed);
     }
 
     void drop_deletes_without_resize() PHMAP_ATTRIBUTE_NOINLINE {
@@ -3840,13 +3846,30 @@ protected:
     find_or_prepare_insert_with_hash(size_t hashval, const K& key, UniqueLock &mutexlock) {
         Inner& inner = sets_[subidx(hashval)];
         auto&  set   = inner.set_;
-        mutexlock    = std::move(UniqueLock(inner));
-        size_t offset = set._find_key(key, hashval);
-        if (offset == (size_t)-1) {
-            offset = set.prepare_insert(hashval);
-            return std::make_tuple(&inner, offset, true);
+        
+        // 重试循环，直到版本号稳定
+        while (true) {
+            // 获取当前版本号
+            uint64_t version = set.version_.load(std::memory_order_relaxed);
+            
+            // 获取锁
+            mutexlock = std::move(UniqueLock(inner));
+            
+            // 检查版本号是否发生变化
+            if (version != set.version_.load(std::memory_order_relaxed)) {
+                // 版本号已变化，释放锁并重试
+                mutexlock.unlock();
+                continue;
+            }
+            
+            // 版本号稳定，执行操作
+            size_t offset = set._find_key(key, hashval);
+            if (offset == (size_t)-1) {
+                offset = set.prepare_insert(hashval);
+                return std::make_tuple(&inner, offset, true);
+            }
+            return std::make_tuple(&inner, offset, false);
         }
-        return std::make_tuple(&inner, offset, false);
     }
 
     template <class K>
