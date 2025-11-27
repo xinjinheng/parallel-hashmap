@@ -100,6 +100,71 @@ TEST(THIS_TEST_NAME, LazyEmplaceL) {
     // change a value that is present. Currently m[5] == 13
     m.lazy_emplace_l(5, 
                      [](Map::value_type& v) { v.second = 6; },           // called only when key was already present
+                     [](const Map::constructor& ctor) { ctor(5, 13); }); // construct value_type in place when key not present 
+    EXPECT_EQ(m[5], 6);
+}
+
+TEST(THIS_TEST_NAME, TryGetFor) {
+    // --------------------
+    // test try_get_for
+    // --------------------
+    using Map = ThisMap<int, int>;
+    Map m = { {1, 7}, {2, 9} };
+ 
+    // Test existing key
+    auto res = m.try_get_for(2, std::chrono::milliseconds(100));
+    EXPECT_TRUE(res.second);
+    EXPECT_EQ(res.first->second, 9);
+
+    // Test non-existing key
+    res = m.try_get_for(3, std::chrono::milliseconds(100));
+    EXPECT_FALSE(res.second);
+    EXPECT_EQ(res.first, m.end());
+
+    // Test const version
+    const Map& const_m = m;
+    auto const_res = const_m.try_get_for(2, std::chrono::milliseconds(100));
+    EXPECT_TRUE(const_res.second);
+    EXPECT_EQ(const_res.first->second, 9);
+
+    const_res = const_m.try_get_for(3, std::chrono::milliseconds(100));
+    EXPECT_FALSE(const_res.second);
+    EXPECT_EQ(const_res.first, const_m.end());
+}
+
+TEST(THIS_TEST_NAME, TryGetWithHashFor) {
+    // --------------------
+    // test try_get_with_hash_for
+    // --------------------
+    using Map = ThisMap<int, int>;
+    Map m = { {1, 7}, {2, 9} };
+ 
+    // Test existing key
+    auto hash = m.hash(2);
+    auto res = m.try_get_with_hash_for(2, hash, std::chrono::milliseconds(100));
+    EXPECT_TRUE(res.second);
+    EXPECT_EQ(res.first->second, 9);
+
+    // Test non-existing key
+    hash = m.hash(3);
+    res = m.try_get_with_hash_for(3, hash, std::chrono::milliseconds(100));
+    EXPECT_FALSE(res.second);
+    EXPECT_EQ(res.first, m.end());
+
+    // Test const version
+    const Map& const_m = m;
+    hash = const_m.hash(2);
+    auto const_res = const_m.try_get_with_hash_for(2, hash, std::chrono::milliseconds(100));
+    EXPECT_TRUE(const_res.second);
+    EXPECT_EQ(const_res.first->second, 9);
+
+    hash = const_m.hash(3);
+    const_res = const_m.try_get_with_hash_for(3, hash, std::chrono::milliseconds(100));
+    EXPECT_FALSE(const_res.second);
+    EXPECT_EQ(const_res.first, const_m.end());
+}
+    m.lazy_emplace_l(5, 
+                     [](Map::value_type& v) { v.second = 6; },           // called only when key was already present
                      [](const Map::constructor& ctor) { ctor(5, 13); }); // construct value_type in place when key not present
     EXPECT_EQ(m[5], 6);
 }

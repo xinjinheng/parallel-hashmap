@@ -108,6 +108,10 @@
     #error "phmap assumes that int is at least 4 bytes. "
 #endif
 
+// -----------------------------------------------------------------------------\n// Exception configuration\n// -----------------------------------------------------------------------------\n// Define PHMAP_DISABLE_EXCEPTIONS to disable all exception mechanisms\n// When disabled, exceptions are converted to assert failures\n#ifndef PHMAP_DISABLE_EXCEPTIONS
+    // By default, exceptions are enabled
+#endif
+
 
 
 // -----------------------------------------------------------------------------
