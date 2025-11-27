@@ -22,6 +22,7 @@
 #include <iostream>
 #include <fstream>
 #include <functional>
+#include <chrono>
 #include "phmap.h"
 namespace phmap
 {
@@ -171,6 +172,15 @@ public:
       os_ = new std::ofstream(file_path, std::ofstream::out |
                                              std::ofstream::trunc |
                                              std::ofstream::binary);
+      
+#if PHMAP_ENABLE_EXCEPTIONS
+      if (!os_->is_open()) {
+          std::string error_msg = "Failed to open file for writing: ";
+          error_msg += file_path;
+          PHMAP_THROW(file_open_exception(error_msg, file_path));
+      }
+#endif
+      
       destruct_ = [this]() { delete os_; };
     }
 
@@ -185,22 +195,48 @@ public:
     BinaryOutputArchive(const BinaryOutputArchive&) = delete;
     BinaryOutputArchive& operator=(const BinaryOutputArchive&) = delete;
 
-    bool saveBinary(const void *p, size_t sz) {
+    using TimeoutCallback = std::function<bool()>;
+    
+    bool saveBinary(const void *p, size_t sz, 
+                   const TimeoutCallback& timeout_cb = nullptr) {
+        const auto start_time = std::chrono::steady_clock::now();
+        
         os_->write(reinterpret_cast<const char*>(p), (std::streamsize)sz);
-        return true;
+        
+#if PHMAP_ENABLE_EXCEPTIONS
+        if (!os_->good()) {
+            if (timeout_cb && timeout_cb()) {
+                auto elapsed = std::chrono::steady_clock::now() - start_time;
+                PHMAP_THROW(io_timeout_exception("Write operation timed out", elapsed));
+            } else {
+                PHMAP_THROW(exception("Write operation failed"));
+            }
+        }
+#endif
+        
+        return os_->good();
     }
 
     template<typename V>
     typename std::enable_if<type_traits_internal::IsTriviallyCopyable<V>::value, bool>::type
-    saveBinary(const V& v) {
-        os_->write(reinterpret_cast<const char *>(&v), sizeof(V));
-        return true;
+    saveBinary(const V& v, const TimeoutCallback& timeout_cb = nullptr) {
+        return saveBinary(&v, sizeof(V), timeout_cb);
     }
 
     template<typename Map>
-    auto saveBinary(const Map& v) -> decltype(v.phmap_dump(*this), bool())
+    auto saveBinary(const Map& v, const TimeoutCallback& timeout_cb = nullptr) -> decltype(v.phmap_dump(*this), bool())
     {
-        return v.phmap_dump(*this);
+        const auto start_time = std::chrono::steady_clock::now();
+        bool result = v.phmap_dump(*this);
+        
+#if PHMAP_ENABLE_EXCEPTIONS
+        if (!result && timeout_cb && timeout_cb()) {
+            auto elapsed = std::chrono::steady_clock::now() - start_time;
+            PHMAP_THROW(serialization_timeout_exception("Serialization timed out", elapsed));
+        }
+#endif
+        
+        return result;
     }
 
 private:
@@ -214,6 +250,15 @@ public:
     BinaryInputArchive(const char * file_path) {
       is_ = new std::ifstream(file_path,
                               std::ifstream::in | std::ifstream::binary);
+      
+#if PHMAP_ENABLE_EXCEPTIONS
+      if (!is_->is_open()) {
+          std::string error_msg = "Failed to open file for reading: ";
+          error_msg += file_path;
+          PHMAP_THROW(file_open_exception(error_msg, file_path));
+      }
+#endif
+      
       destruct_ = [this]() { delete is_; };
     }
 
@@ -228,22 +273,49 @@ public:
     BinaryInputArchive(const BinaryInputArchive&) = delete;
     BinaryInputArchive& operator=(const BinaryInputArchive&) = delete;
 
-    bool loadBinary(void* p, size_t sz) {
+    using TimeoutCallback = std::function<bool()>;
+    
+    bool loadBinary(void* p, size_t sz, const TimeoutCallback& timeout_cb = nullptr) {
+        const auto start_time = std::chrono::steady_clock::now();
+        
         is_->read(reinterpret_cast<char*>(p),  (std::streamsize)sz);
-        return true;
+        
+#if PHMAP_ENABLE_EXCEPTIONS
+        if (!is_->good()) {
+            if (timeout_cb && timeout_cb()) {
+                auto elapsed = std::chrono::steady_clock::now() - start_time;
+                PHMAP_THROW(io_timeout_exception("Read operation timed out", elapsed));
+            } else if (is_->eof()) {
+                PHMAP_THROW(exception("Unexpected end of file"));
+            } else {
+                PHMAP_THROW(exception("Read operation failed"));
+            }
+        }
+#endif
+        
+        return is_->good();
     }
 
     template<typename V>
     typename std::enable_if<type_traits_internal::IsTriviallyCopyable<V>::value, bool>::type
-    loadBinary(V* v) {
-        is_->read(reinterpret_cast<char *>(v), sizeof(V));
-        return true;
+    loadBinary(V* v, const TimeoutCallback& timeout_cb = nullptr) {
+        return loadBinary(v, sizeof(V), timeout_cb);
     }
 
     template<typename Map>
-    auto loadBinary(Map* v) -> decltype(v->phmap_load(*this), bool())
+    auto loadBinary(Map* v, const TimeoutCallback& timeout_cb = nullptr) -> decltype(v->phmap_load(*this), bool())
     {
-        return v->phmap_load(*this);
+        const auto start_time = std::chrono::steady_clock::now();
+        bool result = v->phmap_load(*this);
+        
+#if PHMAP_ENABLE_EXCEPTIONS
+        if (!result && timeout_cb && timeout_cb()) {
+            auto elapsed = std::chrono::steady_clock::now() - start_time;
+            PHMAP_THROW(serialization_timeout_exception("Deserialization timed out", elapsed));
+        }
+#endif
+        
+        return result;
     }
     
 private:

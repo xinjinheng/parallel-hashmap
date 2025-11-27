@@ -119,6 +119,7 @@
 #include "phmap_fwd_decl.h"
 #include "phmap_utils.h"
 #include "phmap_base.h"
+#include "phmap_exceptions.h"
 
 #if PHMAP_HAVE_STD_STRING_VIEW
     #include <string_view>
@@ -942,13 +943,20 @@ public:
         iterator() {}
 
         // PRECONDITION: not an end() iterator.
-        reference operator*() const { return PolicyTraits::element(slot_); }
+        reference operator*() const {
+            PHMAP_THROW_IF(!ctrl_ || IsEmptyOrDeleted(*ctrl_), invalid_iterator_exception, "Dereferencing invalid iterator");
+            return PolicyTraits::element(slot_);
+        }
 
         // PRECONDITION: not an end() iterator.
-        pointer operator->() const { return &operator*(); }
+        pointer operator->() const {
+            PHMAP_THROW_IF(!ctrl_ || IsEmptyOrDeleted(*ctrl_), invalid_iterator_exception, "Dereferencing invalid iterator");
+            return &operator*();
+        }
 
         // PRECONDITION: not an end() iterator.
         iterator& operator++() {
+            PHMAP_THROW_IF(!ctrl_, invalid_iterator_exception, "Incrementing end iterator");
             ++ctrl_;
             ++slot_;
             skip_empty_or_deleted();
@@ -956,6 +964,7 @@ public:
         }
         // PRECONDITION: not an end() iterator.
         iterator operator++(int) {
+            PHMAP_THROW_IF(!ctrl_, invalid_iterator_exception, "Incrementing end iterator");
             auto tmp = *this;
             ++*this;
             return tmp;
@@ -2628,9 +2637,9 @@ protected:
             const allocator_type& alloc;
         };
 
-        Inner() {}
+        Inner() : version_(0) {}
 
-        Inner(Params const &p) : set_(p.bucket_cnt, p.hashfn, p.eq, p.alloc)
+        Inner(Params const &p) : set_(p.bucket_cnt, p.hashfn, p.eq, p.alloc), version_(0)
         {}
 
         bool operator==(const Inner& o) const
@@ -2639,7 +2648,14 @@ protected:
             return set_ == o.set_;
         }
 
+        // Increment version number when the set is modified
+        void increment_version() noexcept { ++version_; }
+
+        // Get current version number
+        uint64_t get_version() const noexcept { return version_; }
+
         EmbeddedSet set_;
+        uint64_t version_; // Version number for detecting concurrent modifications
     };
 
 private:
@@ -2702,18 +2718,24 @@ public:
 
         iterator() {}
 
-        reference operator*()  const { return *it_; }
-        pointer   operator->() const { return &operator*(); }
+        reference operator*()  const {
+            PHMAP_THROW_IF(!inner_ || it_ == it_end_, invalid_iterator_exception, "Dereferencing invalid iterator");
+            return *it_;
+        }
+        pointer   operator->() const {
+            PHMAP_THROW_IF(!inner_ || it_ == it_end_, invalid_iterator_exception, "Dereferencing invalid iterator");
+            return &operator*();
+        }
 
         iterator& operator++() {
-            assert(inner_); // null inner means we are already at the end
+            PHMAP_THROW_IF(!inner_, invalid_iterator_exception, "Incrementing end iterator");
             ++it_;
             skip_empty();
             return *this;
         }
     
         iterator operator++(int) {
-            assert(inner_);  // null inner means we are already at the end
+            PHMAP_THROW_IF(!inner_, invalid_iterator_exception, "Incrementing end iterator");
             auto tmp = *this;
             ++*this;
             return tmp;
@@ -2995,6 +3017,7 @@ public:
         {
             UniqueLock m(inner);
             inner.set_.clear();
+            inner.increment_version();
         }
     }
 
@@ -3004,6 +3027,7 @@ public:
         Inner& inner = sets_[submap_index];
         UniqueLock m(inner);
         inner.set_.clear();
+        inner.increment_version();
     }
 
     // This overload kicks in when the argument is an rvalue of insertable and
@@ -3385,10 +3409,12 @@ public:
             // key not found. call fEmplace lambda which should invoke passed constructor
             inner->set_.lazy_emplace_at(std::get<1>(res), std::forward<FEmplace>(fEmplace));
             inner->set_.set_ctrl(std::get<1>(res), H2(hashval));
+            inner->increment_version();
         } else {
             // key found. Call fExists lambda. In case of the set, non "key" part of value_type can be changed
             auto it = this->iterator_at(inner, inner->set_.iterator_at(std::get<1>(res)));
             std::forward<FExists>(fExists)(const_cast<value_type &>(*it)); 
+            inner->increment_version();
         }
         return std::get<2>(res);
     }
@@ -3513,6 +3539,7 @@ public:
         // UniqueLock m(*inner); // don't lock here 
         
         set._erase(it.it_);
+        inner->increment_version();
     }
     void _erase(const_iterator cit) { _erase(cit.iter_); }
 
@@ -3835,6 +3862,60 @@ protected:
         return make_iterator(&inner, set.find(key, hashval));
     }
 
+    // --------------------------------------------------------------------
+    // try_get_for - Get value with timeout
+    // --------------------------------------------------------------------
+    template <class K = key_type, class Rep, class Period>
+    std::pair<iterator, bool> try_get_for(const key_arg<K>& key,
+                                          const std::chrono::duration<Rep, Period>& timeout_duration) {
+        return try_get_with_hash_for(key, this->hash(key), timeout_duration);
+    }
+
+    template <class K = key_type, class Rep, class Period>
+    std::pair<iterator, bool> try_get_with_hash_for(const key_arg<K>& key,
+                                                    size_t hashval,
+                                                    const std::chrono::duration<Rep, Period>& timeout_duration) {
+        Inner& inner = sets_[subidx(hashval)];
+        auto& set = inner.set_;
+        
+        UniqueLock lock(inner, timeout_duration);
+        if (!lock.owns_lock()) {
+            PHMAP_THROW(lock_timeout_exception(
+                "try_get_for failed to acquire lock within timeout",
+                timeout_duration, get_context()));
+        }
+        
+        auto it = set.find(key, hashval);
+        if (it == set.end()) {
+            return {end(), false};
+        }
+        
+        return {make_iterator(&inner, it), true};
+    }
+
+    template <class K = key_type, class Rep, class Period>
+    std::pair<const_iterator, bool> try_get_for(const key_arg<K>& key,
+                                                const std::chrono::duration<Rep, Period>& timeout_duration) const {
+        return try_get_with_hash_for(key, this->hash(key), timeout_duration);
+    }
+
+    template <class K = key_type, class Rep, class Period>
+    std::pair<const_iterator, bool> try_get_with_hash_for(const key_arg<K>& key, size_t hashval, const std::chrono::duration<Rep, Period>& timeout_duration) const {
+        const Inner& inner = sets_[subidx(hashval)];
+        const auto& set = inner.set_;
+        SharedLock lock(inner, timeout_duration);
+        if (!lock.owns_lock()) {
+            PHMAP_THROW(lock_timeout_exception(
+                "try_get_for failed to acquire lock within timeout",
+                timeout_duration, get_context()));
+        }
+        auto it = set.find(key, hashval);
+        if (it == set.end()) {
+            return {end(), false};
+        }
+        return {const_iterator(const_cast<Inner*>(&inner), &sets_[0] + num_tables, it), true};
+    }
+
     template <class K>
     std::tuple<Inner*, size_t, bool> 
     find_or_prepare_insert_with_hash(size_t hashval, const K& key, UniqueLock &mutexlock) {
@@ -4081,10 +4162,12 @@ public:
                                    std::forward_as_tuple(std::forward<K>(k)),
                                    std::forward_as_tuple(std::forward<Args>(args)...));
             inner->set_.set_ctrl(std::get<1>(res), H2(hashval));
+            inner->increment_version();
         } else {
             auto it = this->iterator_at(inner, inner->set_.iterator_at(std::get<1>(res)));
             // call lambda. in case of the set, non "key" part of value_type can be changed
             std::forward<F>(f)(const_cast<value_type &>(*it));
+            inner->increment_version();
         }
         return std::get<2>(res);
     }
@@ -4155,6 +4238,55 @@ private:
         }
         return {this->iterator_at(inner, inner->set_.iterator_at(std::get<1>(res))), 
                 std::get<2>(res)};
+    }
+
+    // Extension API: try_emplace with timeout
+    // ----------------------------------------
+    template <class Rep, class Period, class K = key_type, class... Args>
+    std::pair<iterator, bool> try_emplace_for(const std::chrono::duration<Rep, Period>& timeout_duration, 
+                                              key_arg<K>&& k, Args&&... args) {
+        return try_emplace_with_hash_for(timeout_duration, this->hash(k), std::forward<K>(k), std::forward<Args>(args)...);
+    }
+
+    template <class Rep, class Period, class K = key_type, class... Args>
+    std::pair<iterator, bool> try_emplace_for(const std::chrono::duration<Rep, Period>& timeout_duration, 
+                                              const key_arg<K>& k, Args&&... args) {
+        return try_emplace_with_hash_for(timeout_duration, this->hash(k), k, std::forward<Args>(args)...);
+    }
+
+    template <class Rep, class Period, class K = key_type, class... Args>
+    std::pair<iterator, bool> try_emplace_with_hash_for(const std::chrono::duration<Rep, Period>& timeout_duration, 
+                                                        size_t hashval, key_arg<K>&& k, Args&&... args) {
+        return try_emplace_impl_with_hash_for(timeout_duration, hashval, std::forward<K>(k), std::forward<Args>(args)...);
+    }
+
+    template <class Rep, class Period, class K = key_type, class... Args>
+    std::pair<iterator, bool> try_emplace_with_hash_for(const std::chrono::duration<Rep, Period>& timeout_duration, 
+                                                        size_t hashval, const key_arg<K>& k, Args&&... args) {
+        return try_emplace_impl_with_hash_for(timeout_duration, hashval, k, std::forward<Args>(args)...);
+    }
+
+    template <class Rep, class Period, class K = key_type, class... Args>
+    std::pair<iterator, bool> try_emplace_impl_with_hash_for(const std::chrono::duration<Rep, Period>& timeout_duration, 
+                                                             size_t hashval, K&& k, Args&&... args) {
+        typename Base::Inner& inner = sets_[subidx(hashval)];
+        UniqueLock m(inner, timeout_duration);
+        if (!m.owns_lock()) {
+            PHMAP_THROW(lock_timeout_exception, "Failed to acquire lock within timeout");
+        }
+        
+        auto& set = inner.set_;
+        size_t offset = set._find_key(k, hashval);
+        bool inserted = false;
+        if (offset == (size_t)-1) {
+            offset = set.prepare_insert(hashval);
+            set.emplace_at(offset, std::piecewise_construct,
+                           std::forward_as_tuple(std::forward<K>(k)),
+                           std::forward_as_tuple(std::forward<Args>(args)...));
+            set.set_ctrl(offset, H2(hashval));
+            inserted = true;
+        }
+        return {this->iterator_at(&inner, set.iterator_at(offset)), inserted};
     }
 
     

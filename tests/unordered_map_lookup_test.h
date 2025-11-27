@@ -114,8 +114,75 @@ TYPED_TEST_P(LookupTest, EqualRange) {
   }
 }
 
+TYPED_TEST_P(LookupTest, TryGetFor) {
+  using T = hash_internal::GeneratedType<TypeParam>;
+  std::vector<T> values;
+  std::generate_n(std::back_inserter(values), 10, hash_internal::Generator<T>());
+  TypeParam m(values.begin(), values.end());
+  
+  for (const auto& p : values) {
+    typename TypeParam::iterator it;
+    bool found;
+    std::tie(it, found) = m.try_get_for(p.first, std::chrono::milliseconds(100));
+    EXPECT_TRUE(found) << ::testing::PrintToString(p.first);
+    EXPECT_TRUE(it != m.end()) << ::testing::PrintToString(p.first);
+    EXPECT_EQ(p.second, it->second) << ::testing::PrintToString(p.first);
+  }
+  
+  for (const auto& p : values) {
+    const auto& cm = m;
+    typename TypeParam::const_iterator it;
+    bool found;
+    std::tie(it, found) = cm.try_get_for(p.first, std::chrono::milliseconds(100));
+    EXPECT_TRUE(found) << ::testing::PrintToString(p.first);
+    EXPECT_TRUE(it != cm.end()) << ::testing::PrintToString(p.first);
+    EXPECT_EQ(p.second, it->second) << ::testing::PrintToString(p.first);
+  }
+  
+  // Test non-existing key
+  typename TypeParam::iterator it;
+  bool found;
+  std::tie(it, found) = m.try_get_for(1000, std::chrono::milliseconds(100));
+  EXPECT_FALSE(found);
+  EXPECT_TRUE(it == m.end());
+}
+
+TYPED_TEST_P(LookupTest, TryGetWithHashFor) {
+  using T = hash_internal::GeneratedType<TypeParam>;
+  std::vector<T> values;
+  std::generate_n(std::back_inserter(values), 10, hash_internal::Generator<T>());
+  TypeParam m(values.begin(), values.end());
+  
+  typename TypeParam::hasher h;
+  for (const auto& p : values) {
+    typename TypeParam::iterator it;
+    bool found;
+    std::tie(it, found) = m.try_get_with_hash_for(p.first, h(p.first), std::chrono::milliseconds(100));
+    EXPECT_TRUE(found) << ::testing::PrintToString(p.first);
+    EXPECT_TRUE(it != m.end()) << ::testing::PrintToString(p.first);
+    EXPECT_EQ(p.second, it->second) << ::testing::PrintToString(p.first);
+  }
+  
+  for (const auto& p : values) {
+    const auto& cm = m;
+    typename TypeParam::const_iterator it;
+    bool found;
+    std::tie(it, found) = cm.try_get_with_hash_for(p.first, h(p.first), std::chrono::milliseconds(100));
+    EXPECT_TRUE(found) << ::testing::PrintToString(p.first);
+    EXPECT_TRUE(it != cm.end()) << ::testing::PrintToString(p.first);
+    EXPECT_EQ(p.second, it->second) << ::testing::PrintToString(p.first);
+  }
+  
+  // Test non-existing key
+  typename TypeParam::iterator it;
+  bool found;
+  std::tie(it, found) = m.try_get_with_hash_for(1000, h(1000), std::chrono::milliseconds(100));
+  EXPECT_FALSE(found);
+  EXPECT_TRUE(it == m.end());
+}
+
 REGISTER_TYPED_TEST_SUITE_P(LookupTest, At, OperatorBracket, Count, Find,
-                            EqualRange);
+                            EqualRange, TryGetFor, TryGetWithHashFor);
 
 }  // namespace priv
 }  // namespace phmap
