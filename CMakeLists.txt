@@ -52,14 +52,17 @@ set(PHMAP_HEADERS ${CMAKE_CURRENT_SOURCE_DIR}/${PHMAP_DIR}/phmap.h
                   ${CMAKE_CURRENT_SOURCE_DIR}/${PHMAP_DIR}/phmap_dump.h
                   ${CMAKE_CURRENT_SOURCE_DIR}/${PHMAP_DIR}/phmap_fwd_decl.h
                   ${CMAKE_CURRENT_SOURCE_DIR}/${PHMAP_DIR}/phmap_utils.h
+                  ${CMAKE_CURRENT_SOURCE_DIR}/${PHMAP_DIR}/phmap_exceptions.h
                   ${CMAKE_CURRENT_SOURCE_DIR}/${PHMAP_DIR}/meminfo.h
                   ${CMAKE_CURRENT_SOURCE_DIR}/${PHMAP_DIR}/btree.h)
 
+set(PHMAP_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/${PHMAP_DIR}/phmap_exceptions.cpp)
+
 include(helpers)
 
-add_library(${PROJECT_NAME} INTERFACE)
+add_library(${PROJECT_NAME} STATIC)
 
-target_sources(${PROJECT_NAME} INTERFACE ${PHMAP_HEADERS})
+target_sources(${PROJECT_NAME} PRIVATE ${PHMAP_SOURCES} PUBLIC ${PHMAP_HEADERS})
 
 target_include_directories(
      ${PROJECT_NAME} INTERFACE
@@ -195,6 +198,7 @@ if (PHMAP_BUILD_EXAMPLES)
         add_executable(ex_lazy_emplace_l examples/lazy_emplace_l.cc phmap.natvis)
     endif()
     add_executable(ex_serialize examples/serialize.cc phmap.natvis)
+    add_executable(ex_exceptions parallel_hashmap/phmap_example_exceptions.cpp phmap.natvis)
     #target_include_directories(ex_serialize PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../cereal/include>)
     add_executable(ex_hash_std examples/hash_std.cc phmap.natvis)
     add_executable(ex_hash_value examples/hash_value.cc phmap.natvis)

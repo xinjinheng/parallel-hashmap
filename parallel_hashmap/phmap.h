@@ -119,6 +119,7 @@
 #include "phmap_fwd_decl.h"
 #include "phmap_utils.h"
 #include "phmap_base.h"
+#include "phmap_exceptions.h"
 
 #if PHMAP_HAVE_STD_STRING_VIEW
     #include <string_view>
